@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, addDoc, updateDoc, deleteDoc, writeBatch, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const app = initializeApp(firebaseConfig);
@@ -13,6 +13,15 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const norm = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const fmt = t => esc(t).replace(/^#+\s*(.+)$/gm, "**$1**").replace(/^[*-] /gm, "• ").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
 const lerCfg = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+const nk = s => norm(s).replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const chaveProd = s => nk(s).replace(/\b(bodegas?|vinicolas?|vinhos|vinos|winery|wines|cantina|cantine|domaine|tenuta|casa)\b/g, " ").replace(/\s+/g, " ").trim();
+const kp = p => PT_EN[norm(p)] || norm(p);
+function maisComum(lista) {
+  const n = {}; lista.forEach(x => n[x] = (n[x] || 0) + 1);
+  return Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0]?.[0];
+}
+const canonProd = p => { const k = chaveProd(p); if (!k) return p; return maisComum(S.wines.filter(w => w.produtor && chaveProd(w.produtor) === k).map(w => w.produtor)) || p; };
+const canonPais = p => { const k = kp(p); if (!k) return p; return maisComum(S.wines.filter(w => w.pais && kp(w.pais) === k).map(w => w.pais)) || p; };
 const ANO = new Date().getFullYear();
 const TIPOS = ["Tinto", "Branco", "Rosé", "Espumante", "Sobremesa", "Fortificado"];
 const CORES = { Tinto: "#6B1E3A", Branco: "#C9B458", "Rosé": "#D98A9A", Espumante: "#8FB0C2", Sobremesa: "#B5762A", Fortificado: "#5A3A22" };
@@ -62,11 +71,12 @@ function render() {
 const MODELO = "gemini-3.5-flash-lite";
 const API = "https://generativelanguage.googleapis.com/v1beta/";
 const lerJson = t => JSON.parse(t.replace(/```json|```/g, "").trim());
+function extrairJson(t) { t = t.replace(/```json|```/g, ""); const a = t.search(/[\[{]/); const f = t[a] === "[" ? "]" : "}"; return JSON.parse(t.slice(a, t.lastIndexOf(f) + 1)); }
 
-async function gemini({ sistema, contents, json = false, busca = false }) {
+async function gemini({ sistema, contents, json = false, busca = false, temp }) {
   const chave = lerCfg("geminiKey"), modelo = lerCfg("geminiModelo") || MODELO;
   if (!chave) throw new Error("Cole sua chave do Gemini na aba Ajustes primeiro.");
-  const corpo = { contents, generationConfig: { temperature: json ? 0.1 : 0.6 } };
+  const corpo = { contents, generationConfig: { temperature: temp ?? (json ? 0.1 : 0.6) } };
   if (json) corpo.generationConfig.responseMimeType = "application/json";
   if (sistema) corpo.systemInstruction = { parts: [{ text: sistema }] };
   if (busca) corpo.tools = [{ google_search: {} }];
@@ -96,6 +106,8 @@ Use null no que não aparecer, exceto guardaDe e guardaAte. Não invente. País 
 
 function preencher(f, v) {
   let n = 0;
+  if (v.produtor) v.produtor = canonProd(v.produtor);
+  if (v.pais) v.pais = canonPais(v.pais);
   for (const k of ["nome", "produtor", "pais", "regiao", "uva", "tipo", "safra", "guardaDe", "guardaAte"]) {
     const val = v[k];
     if (val !== null && val !== undefined && val !== "" && f.elements[k]) {
@@ -128,11 +140,15 @@ async function estimarJanela(f, msg) {
   } catch (e) { msg.textContent = "Falhou: " + e.message; }
 }
 
-function adegaTxt() {
-  return S.wines.filter(w => w.qtd > 0).map(w => {
-    const j = janela(w), notas = Object.values(w.notas || {}).filter(n => n.nota != null).map(n => n.nota);
+const urg = w => { const j = janela(w); if (!j) return 900; if (j[0] === "cedo") return 1000 + ((w.guardaDe || ANO) - ANO); return (w.guardaAte ?? 99) - ANO; };
+function adegaTxt(ordenar = false) {
+  const ws = S.wines.filter(w => w.qtd > 0);
+  if (ordenar) ws.sort((a, b) => urg(a) - urg(b));
+  return ws.map(w => {
+    const j = janela(w), u = urg(w), notas = Object.values(w.notas || {}).filter(n => n.nota != null).map(n => n.nota);
+    const resta = j && j[0] !== "cedo" && w.guardaAte ? (u < 0 ? `janela terminou há ${-u} ano(s)` : u === 0 ? "último ano da janela" : `restam ${u} ano(s) de janela`) : "";
     return "- " + [w.nome, w.produtor, w.safra ? "safra " + w.safra : "sem safra", w.tipo, [w.pais, w.regiao].filter(Boolean).join("/"), w.uva,
-      w.qtd + " garrafa(s)", (w.guardaDe || w.guardaAte) ? `beber entre ${w.guardaDe || "?"} e ${w.guardaAte || "?"}` : "", j ? j[1] : "", notas.length ? "nota " + notas.join("/") : ""].filter(Boolean).join(" | ");
+      w.qtd + " garrafa(s)", (w.guardaDe || w.guardaAte) ? `beber entre ${w.guardaDe || "?"} e ${w.guardaAte || "?"}` : "", j ? j[1] : "", resta, notas.length ? "nota " + notas.join("/") : ""].filter(Boolean).join(" | ");
   }).join("\n");
 }
 
@@ -211,20 +227,32 @@ function abrirFicha(w0) {
     };
   };
   pintar();
-  d.showModal();
+  if (!d.open) d.showModal();
 }
 
 /* ---------- Formulário ---------- */
+function achaDuplicado(d) {
+  const pk = chaveProd(d.produtor), nm = nk(d.nome);
+  return S.wines.find(x => {
+    if ((x.safra ?? null) !== (d.safra ?? null)) return false;
+    const xn = nk(x.nome); if (!xn || !nm) return false;
+    const curto = Math.min(xn.length, nm.length) >= 6;
+    const mesmoNome = xn === nm || (curto && (xn.includes(nm) || nm.includes(xn)));
+    const mesmoProd = !pk || !x.produtor || chaveProd(x.produtor) === pk;
+    return mesmoNome && mesmoProd;
+  });
+}
 function abrirForm(w) {
   const d = $("#dlg"), uid = S.user.uid, minha = w.notas?.[uid] || {};
-  const c = (n, l, t = "text", extra = "") => `<label>${l}<input name="${n}" type="${t}" ${extra} value="${esc(n === "nota" ? minha.nota : w[n])}"></label>`;
+  const c = (n, l, t = "text", extra = "") => `<label>${l}<input name="${n}" type="${t}" ${extra} value="${esc(n === "nota" ? minha.nota : (n === "qtd" && !w.id && w.qtd == null) ? 1 : w[n])}"></label>`;
+  const dl = (id, k) => `<datalist id="${id}">${[...new Set(S.wines.map(x => x[k]).filter(Boolean))].sort().map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
   const outros = Object.entries(w.notas || {}).filter(([u]) => u !== uid)
     .map(([, n]) => `<p class="outra"><b>${esc(n.nome)}:</b> ${n.nota ?? "sem nota"} ${esc(n.comentario)}</p>`).join("");
   d.innerHTML = `<form id="f"><h2>${w.id ? "Editar vinho" : "Novo vinho"}</h2>
     <div class="foto"><button class="btn sec" type="button" id="foto">Preencher com foto do rótulo</button><input type="file" id="arq" accept="image/*" hidden><p class="peq" id="fotoMsg"></p></div>
-    ${c("nome", "Nome do vinho", "text", "required")}${c("produtor", "Vinícola / produtor")}
-    <div class="duo">${c("pais", "País")}${c("regiao", "Região")}</div>
-    ${c("uva", "Uvas")}
+    ${c("nome", "Nome do vinho", "text", "required")}${c("produtor", "Vinícola / produtor", "text", 'list="dl-produtor"')}
+    <div class="duo">${c("pais", "País", "text", 'list="dl-pais"')}${c("regiao", "Região", "text", 'list="dl-regiao"')}</div>
+    ${c("uva", "Uvas", "text", 'list="dl-uva"')}
     <div class="duo"><label>Tipo<select name="tipo">${TIPOS.map(t => `<option ${w.tipo === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>${c("safra", "Safra (ano, vazio se não tem)", "number", 'inputmode="numeric"')}</div>
     ${c("qtd", "Garrafas", "number", 'min="0" inputmode="numeric"')}
     <div class="duo">${c("guardaDe", "Beber a partir de (ano)", "number")}${c("guardaAte", "Beber até (ano)", "number")}</div>
@@ -236,7 +264,7 @@ function abrirForm(w) {
     ${outros}
     <button class="btn" type="submit">Salvar</button>
     <button class="btn sec" type="button" id="fechar">Cancelar</button>
-    ${w.id ? `<button class="btn perigo" type="button" id="apagar">Apagar vinho</button>` : ""}</form>`;
+    ${w.id ? `<button class="btn perigo" type="button" id="apagar">Apagar vinho</button>` : ""}${dl("dl-produtor", "produtor")}${dl("dl-pais", "pais")}${dl("dl-regiao", "regiao")}${dl("dl-uva", "uva")}</form>`;
   $("#fechar").onclick = () => d.close();
   $("#foto").onclick = () => $("#arq").click();
   $("#arq").onchange = e => { const a = e.target.files[0]; if (a) lerRotulo(a, $("#f"), $("#fotoMsg")); e.target.value = ""; };
@@ -250,19 +278,35 @@ function abrirForm(w) {
       safra: num("safra"), qtd: num("qtd") ?? 0, guardaDe: num("guardaDe"), guardaAte: num("guardaAte"), local: v.local.trim() };
     const nota = v.nota === "" && !v.comentario.trim() ? null
       : { nome: (S.user.displayName || "").split(" ")[0] || "Eu", nota: num("nota"), comentario: v.comentario.trim() };
-    try {
-      if (w.id) { const up = { ...data }; if (nota) up["notas." + uid] = nota; await updateDoc(doc(db, "wines", w.id), up); }
-      else await addDoc(col, { ...data, notas: nota ? { [uid]: nota } : {}, criado: serverTimestamp() });
-      d.close();
-    } catch (err) { alert("Não foi possível salvar: " + err.code); }
+    data.produtor = canonProd(data.produtor); data.pais = canonPais(data.pais);
+    const gravar = async () => {
+      try {
+        if (w.id) { const up = { ...data }; if (nota) up["notas." + uid] = nota; await updateDoc(doc(db, "wines", w.id), up); }
+        else await addDoc(col, { ...data, notas: nota ? { [uid]: nota } : {}, criado: serverTimestamp() });
+        d.close();
+      } catch (err) { alert("Não foi possível salvar: " + (err.code || err.message)); }
+    };
+    const dup = !w.id && achaDuplicado(data);
+    if (!dup) return gravar();
+    const q = data.qtd || 1;
+    d.innerHTML = `<div><h2>Esse vinho já está na adega</h2><p><b>${esc(dup.nome)}</b>${dup.safra ? ", " + dup.safra : ""}</p><p class="peq">${esc(dup.produtor)}</p><p style="margin-top:8px">Hoje: ${dup.qtd || 0} garrafa(s).</p>
+      <button class="btn" id="somar">Somar ${q} garrafa(s) ao existente</button>
+      <button class="btn sec" id="novo2">Cadastrar como vinho novo</button>
+      <button class="btn sec" id="volta">Voltar ao formulário</button></div>`;
+    $("#somar").onclick = async () => {
+      const up = { qtd: (dup.qtd || 0) + q }; if (nota) up["notas." + uid] = nota;
+      try { await updateDoc(doc(db, "wines", dup.id), up); d.close(); } catch (err) { alert("Não foi possível somar: " + (err.code || err.message)); }
+    };
+    $("#novo2").onclick = gravar;
+    $("#volta").onclick = () => abrirForm({ ...data, notas: nota ? { [uid]: nota } : {} });
   };
-  d.showModal();
+  if (!d.open) d.showModal();
 }
 
 /* ================= O que abrir ================= */
-const sysAbrir = () => `Você é o sommelier pessoal de um casal, em ${ANO}. Ajude a escolher qual vinho abrir, usando APENAS os vinhos da adega listada abaixo (cite o nome exato). Considere: o prato ou ocasião, o gosto de quem vai beber, a safra e a janela de guarda de cada vinho. Priorize vinhos que já estão no auge ou passando do ponto, e vinhos mais velhos que estão na janela certa, antes dos que ainda estão cedo. Não sugira vinho marcado como "Ainda cedo" a menos que não haja alternativa, e avise.
+const sysAbrir = () => `Você é o sommelier pessoal de um casal, em ${ANO}. Ajude a escolher qual vinho abrir, usando APENAS os vinhos da adega listada abaixo (cite o nome exato). Considere: o prato ou ocasião, o gosto de quem vai beber, a safra e a janela de guarda de cada vinho. A lista está ordenada por urgência: os primeiros são os mais próximos do fim da janela de guarda (ou que já passaram dela) e devem ser PRIORIZADOS. Entenda a ocasião e o gosto de quem vai beber, mas, entre os vinhos que combinam razoavelmente, escolha primeiro os mais urgentes; se o mais urgente combinar mal, diga isso e explique por que escolheu outro. Cite o tempo restante de janela quando for relevante. Não sugira vinho marcado como "Ainda cedo" a menos que não haja alternativa, e avise.
 Se o pedido for vago (por exemplo, sem prato ou ocasião), faça no máximo 2 perguntas curtas antes de sugerir. Quando sugerir, dê até 3 opções, cada uma com uma razão curta (harmonização, momento de beber). Seja sincero: se nada da adega combina bem, diga isso e diga o que seria ideal. Responda em português do Brasil, de forma curta.
-ADEGA:\n${adegaTxt() || "(vazia)"}`;
+ADEGA (do mais urgente ao menos urgente):\n${adegaTxt(true) || "(vazia)"}`;
 
 function viewAbrir() {
   const msgs = S.chat.map(x => `<div class="msg ${x.r}">${fmt(x.t)}</div>`).join("");
@@ -360,7 +404,16 @@ const PT_EN = { italia: "Italy", franca: "France", espanha: "Spain", portugal: "
   marrocos: "Morocco", india: "India", luxemburgo: "Luxembourg", "republica tcheca": "Czechia", tchequia: "Czechia", eslovaquia: "Slovakia", servia: "Serbia",
   "macedonia do norte": "North Macedonia", armenia: "Armenia", chipre: "Cyprus", tunisia: "Tunisia", russia: "Russia", ucrania: "Ukraine", belgica: "Belgium",
   holanda: "Netherlands", "paises baixos": "Netherlands", polonia: "Poland", dinamarca: "Denmark", suecia: "Sweden", albania: "Albania", argelia: "Algeria" };
-const ZOOMS = { mundo: ["Mundo", "0 6 360 142"], europa: ["Europa", "165 15 65 45"], americas: ["Américas", "40 30 120 118"] };
+const PT_EN = { italia: "Italy", franca: "France", espanha: "Spain", portugal: "Portugal", argentina: "Argentina", chile: "Chile", brasil: "Brazil", uruguai: "Uruguay",
+  "estados unidos": "United States of America", eua: "United States of America", usa: "United States of America", alemanha: "Germany", austria: "Austria",
+  "africa do sul": "South Africa", australia: "Australia", "nova zelandia": "New Zealand", grecia: "Greece", hungria: "Hungary", libano: "Lebanon", georgia: "Georgia",
+  suica: "Switzerland", romenia: "Romania", croacia: "Croatia", eslovenia: "Slovenia", bulgaria: "Bulgaria", moldavia: "Moldova", canada: "Canada", mexico: "Mexico",
+  peru: "Peru", bolivia: "Bolivia", china: "China", japao: "Japan", israel: "Israel", turquia: "Turkey", inglaterra: "United Kingdom", "reino unido": "United Kingdom",
+  marrocos: "Morocco", india: "India", luxemburgo: "Luxembourg", "republica tcheca": "Czechia", tchequia: "Czechia", eslovaquia: "Slovakia", servia: "Serbia",
+  "macedonia do norte": "North Macedonia", armenia: "Armenia", chipre: "Cyprus", tunisia: "Tunisia", russia: "Russia", ucrania: "Ukraine", belgica: "Belgium",
+  holanda: "Netherlands", "paises baixos": "Netherlands", polonia: "Poland", dinamarca: "Denmark", suecia: "Sweden", albania: "Albania", argelia: "Algeria" };
+const ZOOMS = { mundo: ["Mundo", "0 6 360 142"], europa: ["Europa", "165 15 65 45"], namerica: ["América do Norte", "10 15 120 70"], samerica: ["América do Sul", "92 74 62 74"],
+  africa: ["África", "158 50 80 78"], asia: ["Ásia", "200 25 135 80"], oceania: ["Oceania", "285 90 75 55"] };
 let MAPA = null;
 
 function caminho(g) {
@@ -390,25 +443,28 @@ async function desenharMapa() {
     const max = Math.max(1, ...Object.values(qt));
     box.innerHTML = `<svg viewBox="${ZOOMS[S.zoom][1]}" role="img" aria-label="Mapa dos países da adega">${m.map(c => {
       const n = qt[c.nome];
-      return `<path d="${c.d}" fill-rule="evenodd"${n ? ` class="tem" data-n="${n}" data-p="${esc(pt[c.nome])}" style="--o:${(0.3 + 0.7 * n / max).toFixed(2)}"` : ""}/>`;
+      return `<path d="${c.d}" fill-rule="evenodd"${n ? ` class="tem${S.f.pais === kp(pt[c.nome]) ? " sel" : ""}" data-p="${esc(pt[c.nome])}" style="--o:${(0.3 + 0.7 * n / max).toFixed(2)}"><title>${esc(pt[c.nome])}: ${n}</title></path>` : "/>"}`;
     }).join("")}</svg>`;
-    box.querySelectorAll("path.tem").forEach(p => p.onclick = () => { $("#mapaInfo").textContent = `${p.dataset.p}: ${p.dataset.n} garrafa(s)`; });
-    if (sem.length) $("#mapaInfo").textContent = "Países que não consegui localizar no mapa: " + sem.join(", ");
+    box.querySelectorAll("path.tem").forEach(p => p.onclick = () => { const k = kp(p.dataset.p); S.f.pais = S.f.pais === k ? "" : k; render(); });
+    if (sem.length) $("#mapaInfo").textContent += " Não consegui localizar no mapa: " + sem.join(", ") + ".";
   } catch { const b = $("#mapa"); if (b) b.textContent = "Não foi possível carregar o mapa agora (precisa de internet na primeira vez)."; }
 }
 
 function painel() {
   const todos = S.wines.filter(w => w.qtd > 0), f = S.f;
-  const vals = k => [...new Set(todos.map(w => w[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const sel = (k, l, ops) => `<label>${l}<select data-f="${k}"><option value="">Todos</option>${ops.map(([v, t]) => `<option value="${esc(v)}" ${f[k] === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
-  const filtros = `<div class="filtros">${sel("tipo", "Tipo", vals("tipo").map(v => [v, v]))}${sel("pais", "País", vals("pais").map(v => [v, v]))}${sel("jan", "Momento", [["pronto", "Prontas"], ["cedo", "Ainda cedo"], ["passou", "Passaram do ponto"]])}</div>`
-    + ((f.tipo || f.pais || f.jan) ? `<button class="chip" id="limpaF">Limpar filtros</button>` : "");
-  const W = todos.filter(w => (!f.tipo || w.tipo === f.tipo) && (!f.pais || w.pais === f.pais) && (!f.jan || janela(w)?.[0] === f.jan));
-  const tot = W.reduce((a, w) => a + w.qtd, 0);
   if (!todos.length) return `<h2>Painel</h2><p class="vazio">Cadastre vinhos na aba Adega para ver o painel.</p>`;
+  const paises = new Map(); todos.forEach(w => { if (w.pais && !paises.has(kp(w.pais))) paises.set(kp(w.pais), w.pais); });
+  const tipos = [...new Set(todos.map(w => w.tipo).filter(Boolean))].sort();
+  const sel = (k, l, ops) => `<label>${l}<select data-f="${k}"><option value="">Todos</option>${ops.map(([v, t]) => `<option value="${esc(v)}" ${f[k] === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+  const ativo = f.tipo || f.pais || f.jan;
+  const filtros = `<div class="filtros">${sel("tipo", "Tipo", tipos.map(v => [v, v]))}${sel("pais", "País", [...paises].sort((a, b) => a[1].localeCompare(b[1])))}${sel("jan", "Momento", [["pronto", "Prontas"], ["cedo", "Ainda cedo"], ["passou", "Passaram do ponto"]])}</div>
+    <button class="chip" id="limpaF" ${ativo ? "" : "disabled"}>Limpar filtros</button>`;
+  const base = todos.filter(w => (!f.tipo || w.tipo === f.tipo) && (!f.jan || janela(w)?.[0] === f.jan));
+  const W = base.filter(w => !f.pais || kp(w.pais) === f.pais);
+  const por = (fn, L = W) => { const m = {}; L.forEach(w => { const k = fn(w) || "Sem dado"; m[k] = (m[k] || 0) + w.qtd; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  PAISES = Object.fromEntries(por(w => w.pais, base).filter(([k]) => k !== "Sem dado"));
+  const tot = W.reduce((a, w) => a + w.qtd, 0);
   if (!tot) return `<h2>Painel</h2>${filtros}<p class="vazio">Nenhum vinho com esses filtros.</p>`;
-  const por = fn => { const m = {}; W.forEach(w => { const k = fn(w) || "Sem dado"; m[k] = (m[k] || 0) + w.qtd; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
-  PAISES = Object.fromEntries(por(w => w.pais).filter(([k]) => k !== "Sem dado"));
   const barras = (t, e) => { const max = e[0][1]; return `<section><h3>${t}</h3>${e.slice(0, 8).map(([k, n]) => `<div class="barra"><span>${esc(k)}</span><div><i style="width:${n / max * 100}%"></i></div><b>${n}</b></div>`).join("")}</section>`; };
   const pontos = W.flatMap(w => Array(w.qtd).fill(CORES[w.tipo] || "#888")).slice(0, 400).map(c => `<i class="pt" style="--cor:${c}"></i>`).join("");
   const leg = por(w => w.tipo).map(([t, n]) => `<span><i style="--cor:${CORES[t] || "#888"}"></i>${esc(t)} ${n}</span>`).join("");
@@ -416,20 +472,121 @@ function painel() {
   W.forEach(w => { const j = janela(w); if (j) jan[j[0]] += w.qtd; });
   const logo = W.filter(w => janela(w)?.[0] === "pronto" && w.guardaAte).sort((a, b) => a.guardaAte - b.guardaAte).slice(0, 5);
   const zoom = Object.entries(ZOOMS).map(([k, [t]]) => `<button class="chip ${S.zoom === k ? "on" : ""}" data-z="${k}">${t}</button>`).join("");
+  const info = f.pais ? `Filtrando por ${paises.get(f.pais) || "país"}. Toque no país de novo ou em Limpar filtros para voltar.` : "Toque num país colorido para filtrar. Quanto mais escuro, mais garrafas.";
   return `<h2>Painel</h2>${filtros}
     <div class="total">${tot}</div><p>garrafas em ${W.length} rótulos</p>
     <div class="pontos">${pontos}</div><div class="leg">${leg}</div>
-    <section><h3>Países</h3><div class="mapa" id="mapa">Carregando mapa...</div><div>${zoom}</div><p class="peq" id="mapaInfo">Toque em um país colorido. Quanto mais escuro, mais garrafas.</p></section>
+    <section><h3>Países</h3><div class="mapa" id="mapa">Carregando mapa...</div><div>${zoom}</div><p class="peq" id="mapaInfo">${esc(info)}</p></section>
     <section><h3>Momento de beber</h3><div class="janela"><div><b>${jan.pronto}</b>prontas</div><div><b>${jan.cedo}</b>ainda cedo</div><div><b>${jan.passou}</b>passaram do ponto</div></div></section>
     ${logo.length ? `<section><h3>Beber primeiro</h3>${logo.map(w => `<p>${esc(w.nome)} ${w.safra || ""}, até ${w.guardaAte}</p>`).join("")}</section>` : ""}
     ${barras("Por país", por(w => w.pais))}${barras("Por uva", por(w => w.uva))}${barras("Por vinícola", por(w => w.produtor))}
     ${barras("Por década de safra", por(w => w.safra ? Math.floor(w.safra / 10) * 10 + "s" : "Sem safra"))}`;
 }
 function bindPainel() {
-  document.querySelectorAll("[data-f]").forEach(s => s.onchange = () => { S.f[s.dataset.f] = s.value; render(); });
-  if ($("#limpaF")) $("#limpaF").onclick = () => { S.f = { tipo: "", pais: "", jan: "" }; render(); };
+  document.querySelectorAll("[data-f]").forEach(x => x.onchange = () => { S.f[x.dataset.f] = x.value; render(); });
+  $("#limpaF").onclick = () => { S.f = { tipo: "", pais: "", jan: "" }; render(); };
   document.querySelectorAll("[data-z]").forEach(b => b.onclick = () => { S.zoom = b.dataset.z; render(); });
   desenharMapa();
+}
+
+/* ================= Revisão da adega ================= */
+const CAMPOS = ["nome", "produtor", "pais", "regiao", "uva", "tipo"];
+const ROT = { nome: "Nome", produtor: "Vinícola", pais: "País", regiao: "Região", uva: "Uvas", tipo: "Tipo", safra: "Safra" };
+const vazio = (w, k) => !String(w[k] ?? "").trim();
+const esperar = ms => new Promise(r => setTimeout(r, ms));
+const status = t => { S.revMsg = t; const b = $("#revMsg"); if (b) b.textContent = t; };
+
+async function pesquisar(prompt, web) {
+  const contents = [{ role: "user", parts: [{ text: prompt }] }];
+  const tenta = async busca => {
+    try { return await gemini({ contents, busca, json: !busca, temp: 0.1 }); }
+    catch (e) { if (/429|quota|rate|exhaust/i.test(e.message)) { await esperar(20000); return await gemini({ contents, busca, json: !busca, temp: 0.1 }); } throw e; }
+  };
+  try { return extrairJson(await tenta(web)); }
+  catch (e) { if (web) return extrairJson(await tenta(false)); throw e; }
+}
+
+async function revisarAdega() {
+  const ws = S.wines;
+  if (!ws.length) { status("A adega está vazia."); return; }
+  if (!lerCfg("geminiKey")) { status("Cole sua chave do Gemini primeiro."); return; }
+  S.revOcupado = true; render();
+  const prop = new Map();
+  const marca = (w, k, v) => {
+    if (k === "safra") { v = Number(v); if (!(v >= 1800 && v <= ANO) || w.safra) return; }
+    else { v = String(v ?? "").trim(); if (!v || v === String(w[k] ?? "")) return; if (k === "tipo" && !TIPOS.includes(v)) return; }
+    if (!prop.has(w.id)) prop.set(w.id, {});
+    prop.get(w.id)[k] = v;
+  };
+  try {
+    status("Passo 1 de 2: padronizando nomes de vinícolas e países...");
+    const prods = [...new Set(ws.filter(w => w.produtor).map(w => `${w.produtor} | ${w.pais || "país não informado"}`))];
+    const paises = [...new Set(ws.map(w => w.pais).filter(Boolean))];
+    const r1 = await pesquisar(`Padronize nomes de uma adega. Entrada: vinícolas (formato "nome | país") e países como foram cadastrados.
+Quando duas ou mais grafias se referem à MESMA vinícola (ex.: "Catena Zapata" e "Bodega Catena Zapata"), escolha UMA grafia canônica: a forma oficial ou mais conhecida, sem prefixos genéricos (Bodega, Vinícola, Vinhos) quando o nome funciona sem eles. Não una vinícolas diferentes. Corrija erros de digitação óbvios. Para países, use a forma correta em português do Brasil (Itália, França, Estados Unidos...), unificando grafias.
+Responda SOMENTE um JSON: {"produtores":[{"de":"nome exato como veio, sem o país","para":"grafia canônica"}],"paises":[{"de":"...","para":"..."}]} incluindo só o que precisa mudar.
+VINÍCOLAS: ${JSON.stringify(prods)}
+PAÍSES: ${JSON.stringify(paises)}`, false);
+    const mp = new Map((r1.produtores || []).map(x => [String(x.de).trim(), x.para])), mc = new Map((r1.paises || []).map(x => [String(x.de).trim(), x.para]));
+    ws.forEach(w => { if (mp.has(w.produtor)) marca(w, "produtor", mp.get(w.produtor)); if (mc.has(w.pais)) marca(w, "pais", mc.get(w.pais)); });
+
+    const atual = w => ({ ...w, ...(prop.get(w.id) || {}) });
+    const alvo = ws.filter(w => CAMPOS.some(k => vazio(w, k)) || String(w.nome || "").length > 40);
+    const canon = [...new Set(ws.map(w => atual(w).produtor).filter(Boolean))];
+    const web = true, lote = 12, nLotes = Math.ceil(alvo.length / lote);
+    for (let i = 0; i < alvo.length; i += lote) {
+      status(`Passo 2 de 2: pesquisando e completando dados (lote ${i / lote + 1} de ${nLotes})...`);
+      const L = alvo.slice(i, i + lote).map(w => { const a = atual(w); return { id: w.id, nome: a.nome || "", produtor: a.produtor || "", pais: a.pais || "", regiao: a.regiao || "", uva: a.uva || "", tipo: a.tipo || "", safra: a.safra ?? null }; });
+      const r2 = await pesquisar(`Complete e padronize os dados destes vinhos de uma adega (ano atual: ${ANO}). Regras:
+- nome: o nome do vinho como no rótulo, curto (idealmente até 40 caracteres), sem repetir a vinícola e sem safra nem descrições longas. Só mude se o nome atual for muito longo ou tiver a vinícola/safra embutida.
+- produtor: se for a mesma vinícola de uma destas, use exatamente a grafia da lista: ${JSON.stringify(canon)}. Se estiver vazio, descubra.
+- pais e regiao em português do Brasil. regiao = denominação ou região (ex.: Mendoza, Barolo, Rioja). Preencha o que estiver vazio.
+- uva: uvas principais separadas por vírgula. tipo: exatamente um de ${TIPOS.join(", ")}.
+- safra: NÃO invente. Só preencha se o ano aparecer claramente no nome atual; senão null.
+- Não altere campos que já estão preenchidos e corretos. Se tiver dúvida real sobre um dado, deixe o campo de fora.
+Responda SOMENTE um JSON: array de objetos {"id", "nome", "produtor", "pais", "regiao", "uva", "tipo", "safra"} com apenas os campos que devem mudar ou ser preenchidos.
+VINHOS: ${JSON.stringify(L)}`, web);
+      for (const x of (Array.isArray(r2) ? r2 : [])) {
+        const w = ws.find(y => y.id === x.id); if (!w) continue;
+        const a = atual(w);
+        for (const k of ["nome", "produtor", "pais", "regiao", "uva", "tipo", "safra"]) {
+          if (x[k] === undefined || x[k] === null || x[k] === "") continue;
+          if (k === "nome") { if (String(a.nome || "").length > 40 || vazio(a, "nome")) marca(w, k, x[k]); }
+          else if (k === "produtor") { if (vazio(a, k) || chaveProd(a.produtor) === chaveProd(x[k])) marca(w, k, x[k]); }
+          else if (k === "safra") marca(w, k, x[k]);
+          else if (vazio(a, k)) marca(w, k, x[k]);
+        }
+      }
+      if (i + lote < alvo.length) await esperar(2500);
+    }
+    status("");
+    S.revOcupado = false; render();
+    mostrarRevisao(prop, ws, atual);
+  } catch (e) { S.revOcupado = false; status("Falhou: " + e.message); render(); }
+}
+
+function mostrarRevisao(prop, ws, atual) {
+  const d = $("#dlg");
+  const faltam = ws.filter(w => CAMPOS.some(k => vazio(atual(w), k)));
+  const itens = [...prop].map(([id, ch]) => {
+    const w = ws.find(x => x.id === id);
+    return `<label class="rev"><input type="checkbox" data-id="${id}" checked><div><b>${esc(w.nome)}</b>${Object.entries(ch).map(([k, v]) => `<p class="peq">${ROT[k]}: ${esc(vazio(w, k) ? "(vazio)" : w[k])} → <b>${esc(v)}</b></p>`).join("")}</div></label>`;
+  }).join("");
+  d.innerHTML = `<h2>Revisão da adega</h2>
+    <p class="peq">${prop.size ? "Desmarque o que não quiser mudar. Nada é alterado até você aplicar. Quantidade, notas e janela de guarda não são tocadas." : "Nada para ajustar: os dados já estão completos e padronizados."}</p>
+    ${itens}
+    ${faltam.length ? `<p class="peq" style="margin-top:12px">Ainda com dados faltando depois da revisão: ${esc(faltam.map(w => w.nome).join("; "))}. Preencha à mão.</p>` : ""}
+    ${prop.size ? `<button class="btn" type="button" id="aplicar">Aplicar selecionados</button>` : ""}
+    <button class="btn sec" type="button" id="cancela">${prop.size ? "Cancelar" : "Fechar"}</button>`;
+  $("#cancela").onclick = () => d.close();
+  if (prop.size) $("#aplicar").onclick = async () => {
+    const ids = [...d.querySelectorAll("input[data-id]:checked")].map(i => i.dataset.id);
+    try {
+      for (let i = 0; i < ids.length; i += 400) { const b = writeBatch(db); ids.slice(i, i + 400).forEach(id => b.update(doc(db, "wines", id), prop.get(id))); await b.commit(); }
+      d.close(); alert(`${ids.length} vinho(s) atualizado(s).`);
+    } catch (e) { alert("Não foi possível aplicar: " + (e.code || e.message)); }
+  };
+  if (!d.open) d.showModal();
 }
 
 /* ================= Ajustes ================= */
@@ -440,6 +597,10 @@ function ajustes() {
     <button class="btn" id="salvaChave">Salvar</button>
     <button class="btn sec" id="listaMod">Ver modelos disponíveis</button>
     <div id="mods" class="peq"></div><hr>
+    <h3>Revisar adega</h3>
+    <p class="peq">A IA procura vinhos com dados faltando, vinícolas escritas de jeitos diferentes e nomes muito longos, pesquisa e propõe correções. Você confere antes de aplicar.</p>
+    <button class="btn sec" id="revisar" ${S.revOcupado ? "disabled" : ""}>Revisar adega com IA</button>
+    <p class="peq" id="revMsg">${esc(S.revMsg || "")}</p><hr>
     <button class="btn sec" id="exp">Exportar backup (JSON)</button>
     <button class="btn sec" id="sair">Sair da conta</button>
     <p class="peq" style="margin-top:14px">Conectado como ${esc(S.user.email)}</p>`;
@@ -462,6 +623,7 @@ function bindAjustes() {
       box.querySelectorAll(".chip").forEach(b => b.onclick = () => { $("#modelo").value = b.dataset.m; });
     } catch (e) { box.textContent = "Falhou: " + e.message; }
   };
+  $("#revisar").onclick = revisarAdega;
   $("#sair").onclick = () => signOut(auth);
   $("#exp").onclick = () => {
     const a = document.createElement("a");

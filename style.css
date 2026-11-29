@@ -92,3 +92,8 @@ label input,label select,label textarea{display:block;width:100%;margin-top:3px;
 .ficha h3{margin-top:14px}
 .ficha .par{margin-top:3px}
 .ficha ul{margin:4px 0;padding-left:20px}
+
+.chip[disabled]{opacity:.45}
+.mapa path.sel{stroke:#26191F;stroke-width:1.8px}
+.rev{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--linha);color:var(--tinta);font-size:1rem;margin:0}
+.rev input{width:auto;margin-top:5px}

@@ -404,14 +404,6 @@ const PT_EN = { italia: "Italy", franca: "France", espanha: "Spain", portugal: "
   marrocos: "Morocco", india: "India", luxemburgo: "Luxembourg", "republica tcheca": "Czechia", tchequia: "Czechia", eslovaquia: "Slovakia", servia: "Serbia",
   "macedonia do norte": "North Macedonia", armenia: "Armenia", chipre: "Cyprus", tunisia: "Tunisia", russia: "Russia", ucrania: "Ukraine", belgica: "Belgium",
   holanda: "Netherlands", "paises baixos": "Netherlands", polonia: "Poland", dinamarca: "Denmark", suecia: "Sweden", albania: "Albania", argelia: "Algeria" };
-const PT_EN = { italia: "Italy", franca: "France", espanha: "Spain", portugal: "Portugal", argentina: "Argentina", chile: "Chile", brasil: "Brazil", uruguai: "Uruguay",
-  "estados unidos": "United States of America", eua: "United States of America", usa: "United States of America", alemanha: "Germany", austria: "Austria",
-  "africa do sul": "South Africa", australia: "Australia", "nova zelandia": "New Zealand", grecia: "Greece", hungria: "Hungary", libano: "Lebanon", georgia: "Georgia",
-  suica: "Switzerland", romenia: "Romania", croacia: "Croatia", eslovenia: "Slovenia", bulgaria: "Bulgaria", moldavia: "Moldova", canada: "Canada", mexico: "Mexico",
-  peru: "Peru", bolivia: "Bolivia", china: "China", japao: "Japan", israel: "Israel", turquia: "Turkey", inglaterra: "United Kingdom", "reino unido": "United Kingdom",
-  marrocos: "Morocco", india: "India", luxemburgo: "Luxembourg", "republica tcheca": "Czechia", tchequia: "Czechia", eslovaquia: "Slovakia", servia: "Serbia",
-  "macedonia do norte": "North Macedonia", armenia: "Armenia", chipre: "Cyprus", tunisia: "Tunisia", russia: "Russia", ucrania: "Ukraine", belgica: "Belgium",
-  holanda: "Netherlands", "paises baixos": "Netherlands", polonia: "Poland", dinamarca: "Denmark", suecia: "Sweden", albania: "Albania", argelia: "Algeria" };
 const ZOOMS = { mundo: ["Mundo", "0 6 360 142"], europa: ["Europa", "165 15 65 45"], namerica: ["América do Norte", "10 15 120 70"], samerica: ["América do Sul", "92 74 62 74"],
   africa: ["África", "158 50 80 78"], asia: ["Ásia", "200 25 135 80"], oceania: ["Oceania", "285 90 75 55"] };
 let MAPA = null;
@@ -484,7 +476,7 @@ function painel() {
 }
 function bindPainel() {
   document.querySelectorAll("[data-f]").forEach(x => x.onchange = () => { S.f[x.dataset.f] = x.value; render(); });
-  $("#limpaF").onclick = () => { S.f = { tipo: "", pais: "", jan: "" }; render(); };
+  if ($("#limpaF")) $("#limpaF").onclick = () => { S.f = { tipo: "", pais: "", jan: "" }; render(); };
   document.querySelectorAll("[data-z]").forEach(b => b.onclick = () => { S.zoom = b.dataset.z; render(); });
   desenharMapa();
 }

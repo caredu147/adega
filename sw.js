@@ -1,4 +1,4 @@
-const V = "adega-v2";
+const V = "adega-v3";
 const ARQ = ["./", "index.html", "style.css", "app.js", "firebase-config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(ARQ))); self.skipWaiting(); });
 self.addEventListener("activate", e => {
@@ -10,7 +10,7 @@ self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   const ok = u.origin === location.origin
     || (u.hostname === "www.gstatic.com" && u.pathname.startsWith("/firebasejs/"))
-    || u.hostname === "fonts.googleapis.com" || u.hostname === "fonts.gstatic.com";
+    || u.hostname === "cdn.jsdelivr.net" || u.hostname === "fonts.googleapis.com" || u.hostname === "fonts.gstatic.com";
   if (!ok) return;
   e.respondWith(
     fetch(e.request).then(r => {

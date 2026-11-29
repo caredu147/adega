@@ -93,6 +93,7 @@ function abrirForm(w) {
   const outros = Object.entries(w.notas || {}).filter(([u]) => u !== uid)
     .map(([, n]) => `<p class="outra"><b>${esc(n.nome)}:</b> ${n.nota ?? "sem nota"} ${esc(n.comentario)}</p>`).join("");
   d.innerHTML = `<form id="f"><h2>${w.id ? "Editar vinho" : "Novo vinho"}</h2>
+    <div class="foto"><button class="btn sec" type="button" id="foto">Preencher com foto do rótulo</button><input type="file" id="arq" accept="image/*" hidden><p class="peq" id="fotoMsg"></p></div>
     ${c("nome", "Nome do vinho", "text", "required")}${c("produtor", "Vinícola / produtor")}
     <div class="duo">${c("pais", "País")}${c("regiao", "Região")}</div>
     ${c("uva", "Uvas")}
@@ -108,6 +109,8 @@ function abrirForm(w) {
     <button class="btn sec" type="button" id="fechar">Cancelar</button>
     ${w.id ? `<button class="btn perigo" type="button" id="apagar">Apagar vinho</button>` : ""}</form>`;
   $("#fechar").onclick = () => d.close();
+  $("#foto").onclick = () => $("#arq").click();
+  $("#arq").onchange = e => { const a = e.target.files[0]; if (a) lerRotulo(a, $("#f"), $("#fotoMsg")); e.target.value = ""; };
   if (w.id) $("#apagar").onclick = async () => { if (confirm("Apagar este vinho da adega?")) { await deleteDoc(doc(db, "wines", w.id)); d.close(); } };
   $("#f").onsubmit = async e => {
     e.preventDefault();
@@ -146,18 +149,91 @@ function painel() {
     ${barras("Por década de safra", por(w => w.safra ? Math.floor(w.safra / 10) * 10 + "s" : null))}`;
 }
 
+/* ---------- IA (Gemini) ---------- */
+const MODELO = "gemini-3.5-flash-lite";
+const API = "https://generativelanguage.googleapis.com/v1beta/";
+const lerCfg = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
+const PROMPT = `Você lê rótulos de vinho em fotos. Extraia só o que dá para ver ou deduzir com segurança e responda SOMENTE um JSON com estas chaves:
+nome (nome do vinho como no rótulo), produtor (vinícola), pais, regiao (denominação ou região, ex.: Barolo), uva (uvas separadas por vírgula; só se estiverem no rótulo ou forem obrigatórias na denominação), tipo (Tinto, Branco, Rosé, Espumante, Sobremesa ou Fortificado), safra (número do ano ou null), guardaDe e guardaAte (estimativa de anos para beber, números, ou null se estiver incerto), confianca (alta, media ou baixa).
+Use null no que não aparecer. Não invente. País e região podem ser deduzidos da denominação (ex.: Barolo é Itália, Piemonte). Escreva pais e regiao em português.`;
+
+async function reduzir(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+
+async function lerRotulo(file, f, msg) {
+  const chave = lerCfg("geminiKey"), modelo = lerCfg("geminiModelo") || MODELO;
+  if (!chave) { msg.textContent = "Cole sua chave do Gemini na aba Ajustes primeiro."; return; }
+  msg.textContent = "Lendo o rótulo...";
+  try {
+    const dados = await reduzir(file);
+    const r = await fetch(`${API}models/${modelo}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
+      body: JSON.stringify({
+        contents: [{ parts: [{ inline_data: { mime_type: "image/jpeg", data: dados } }, { text: PROMPT }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0.1 }
+      })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error?.message || ("erro " + r.status));
+    const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+    const v = JSON.parse(txt.replace(/```json|```/g, "").trim());
+    let n = 0;
+    for (const k of ["nome", "produtor", "pais", "regiao", "uva", "tipo", "safra", "guardaDe", "guardaAte"]) {
+      const val = v[k];
+      if (val !== null && val !== undefined && val !== "" && f.elements[k]) {
+        if (k === "tipo" && !TIPOS.includes(val)) continue;
+        f.elements[k].value = val; n++;
+      }
+    }
+    msg.textContent = n
+      ? `Preenchido (confiança ${v.confianca || "?"}). Confira os campos antes de salvar; a janela de guarda é só estimativa.`
+      : "Não consegui ler o rótulo. Tente uma foto mais próxima e com boa luz.";
+  } catch (e) {
+    msg.textContent = "Falhou: " + e.message;
+  }
+}
+
 /* ---------- Ajustes ---------- */
 function ajustes() {
-  let k = ""; try { k = localStorage.getItem("geminiKey") || ""; } catch {}
   return `<h2>Ajustes</h2>
-    <label>Chave do Gemini (fica salva só neste aparelho)<input id="chave" type="password" autocomplete="off" value="${esc(k)}"></label>
-    <button class="btn" id="salvaChave">Salvar chave</button><hr>
+    <label>Chave do Gemini (fica salva só neste aparelho)<input id="chave" type="password" autocomplete="off" value="${esc(lerCfg("geminiKey"))}"></label>
+    <label>Modelo do Gemini<input id="modelo" type="text" value="${esc(lerCfg("geminiModelo") || MODELO)}"></label>
+    <button class="btn" id="salvaChave">Salvar</button>
+    <button class="btn sec" id="listaMod">Ver modelos disponíveis</button>
+    <div id="mods" class="peq"></div><hr>
     <button class="btn sec" id="exp">Exportar backup (JSON)</button>
     <button class="btn sec" id="sair">Sair da conta</button>
     <p class="peq" style="margin-top:14px">Conectado como ${esc(S.user.email)}</p>`;
 }
 function bindAjustes() {
-  $("#salvaChave").onclick = () => { try { localStorage.setItem("geminiKey", $("#chave").value.trim()); alert("Chave salva neste aparelho."); } catch { alert("Não foi possível salvar a chave neste navegador."); } };
+  $("#salvaChave").onclick = () => {
+    try {
+      localStorage.setItem("geminiKey", $("#chave").value.trim());
+      localStorage.setItem("geminiModelo", $("#modelo").value.trim());
+      alert("Salvo neste aparelho.");
+    } catch { alert("Não foi possível salvar neste navegador."); }
+  };
+  $("#listaMod").onclick = async () => {
+    const chave = $("#chave").value.trim(), box = $("#mods");
+    if (!chave) { box.textContent = "Cole a chave primeiro."; return; }
+    box.textContent = "Consultando...";
+    try {
+      const r = await fetch(API + "models?pageSize=200", { headers: { "x-goog-api-key": chave } });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error?.message || r.status);
+      const nomes = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent") && /flash/.test(m.name))
+        .map(m => m.name.replace("models/", ""));
+      box.innerHTML = nomes.length ? "Toque para usar:<br>" + nomes.map(n => `<button class="chip" data-m="${esc(n)}">${esc(n)}</button>`).join("") : "Nenhum modelo Flash encontrado.";
+      box.querySelectorAll(".chip").forEach(b => b.onclick = () => { $("#modelo").value = b.dataset.m; });
+    } catch (e) { box.textContent = "Falhou: " + e.message; }
+  };
   $("#sair").onclick = () => signOut(auth);
   $("#exp").onclick = () => {
     const a = document.createElement("a");

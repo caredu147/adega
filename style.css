@@ -61,3 +61,7 @@ label input,label select,label textarea{display:block;width:100%;margin-top:3px;
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .outra{margin-top:8px;padding:8px 10px;background:var(--fundo);border-radius:6px;font-size:.92rem}
 @media (prefers-reduced-motion:no-preference){.btn,.novo{transition:transform .12s}.btn:active,.novo:active{transform:scale(.97)}}
+
+.foto{margin:6px 0 4px}
+.foto .btn{margin-top:0}
+.chip{border:1px solid var(--linha);background:#fff;border-radius:99px;padding:6px 12px;margin:6px 6px 0 0;font-size:.85rem;color:var(--tinta)}

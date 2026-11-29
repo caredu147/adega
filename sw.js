@@ -1,4 +1,4 @@
-const V = "adega-v1";
+const V = "adega-v2";
 const ARQ = ["./", "index.html", "style.css", "app.js", "firebase-config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(ARQ))); self.skipWaiting(); });
 self.addEventListener("activate", e => {

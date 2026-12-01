@@ -99,7 +99,7 @@ async function reduzir(file) {
   return c.toDataURL("image/jpeg", 0.85).split(",")[1];
 }
 
-const REGRAS_JANELA = `Janela de guarda: responda SEMPRE com anos inteiros em guardaDe e guardaAte (nunca null), mesmo sendo estimativa. Com safra, baseie-se na safra, no tipo, na uva e na região (ex.: Barolo bom costuma ir de 8 a 25 anos após a safra; tintos de entrada, 1 a 4 anos; brancos leves, 1 a 3 anos). Sem safra (como espumantes não safrados), considere a garrafa fresca no mercado em ${ANO}: guardaDe = ${ANO} e guardaAte = ${ANO} mais a vida útil típica (espumante sem safra, 2 a 4 anos; Champagne sem safra, até 5).`;
+const REGRAS_JANELA = `Janela de guarda: responda SEMPRE com anos inteiros em guardaDe e guardaAte (nunca null), mesmo sendo estimativa. Com safra, baseie-se na safra, no tipo, na uva e na região (ex.: Barolo bom costuma ir de 8 a 25 anos após a safra; tintos de entrada, 1 a 4 anos; brancos leves, 1 a 3 anos). Sem safra (como espumantes não safrados), considere a garrafa fresca no mercado em ${ANO}: guardaDe = ${ANO} e guardaAte = ${ANO} mais a vida útil típica (espumante sem safra, 2 a 4 anos; Champagne sem safra, até 5). Se, pela safra e pelo tipo, o vinho já passou do ponto, devolva anos que já passaram; não estenda a janela só para ela parecer atual.`;
 const PROMPT_ROTULO = `Você lê rótulos de vinho em fotos. Extraia só o que dá para ver ou deduzir com segurança e responda SOMENTE um JSON com estas chaves:
 nome (nome do vinho como no rótulo), produtor (vinícola), pais, regiao (denominação ou região, ex.: Barolo), uva (uvas separadas por vírgula; só se estiverem no rótulo ou forem obrigatórias na denominação), tipo (Tinto, Branco, Rosé, Espumante, Sobremesa ou Fortificado), safra (número do ano, ou null se o rótulo não tiver safra), guardaDe, guardaAte, confianca (alta, media ou baixa).
 Use null no que não aparecer, exceto guardaDe e guardaAte. Não invente. País e região podem ser deduzidos da denominação (ex.: Barolo é Itália, Piemonte); escreva pais e regiao em português. ${REGRAS_JANELA}`;
@@ -611,6 +611,8 @@ async function recalcularJanelas() {
   const temJ = w => w.guardaDe || w.guardaAte;
   const alvo = ws.filter(w => w.safra || !temJ(w));
   const mantidos = ws.length - alvo.length, prop = new Map(), notas = new Map();
+  let passados = 0;
+  const sit = (de, ate) => ANO < de ? "Ainda cedo" : ANO > ate ? "Passou do ponto" : "Pronto para beber";
   try {
     const lote = 15, n = Math.ceil(alvo.length / lote);
     for (let i = 0; i < alvo.length; i += lote) {
@@ -624,13 +626,15 @@ async function recalcularJanelas() {
         const semAntes = !temJ(w);
         const invalido = !semAntes && ((w.safra && w.guardaDe && w.guardaDe < w.safra) || (w.guardaDe && w.guardaAte && w.guardaAte < w.guardaDe));
         const safraMudou = w.janelaSafra !== undefined && (w.janelaSafra ?? null) !== (w.safra ?? null);
+        if (!semAntes && w.guardaAte && w.guardaAte < ANO && !safraMudou && !invalido) { passados++; continue; }
         const difere = Math.abs(de - (w.guardaDe ?? de)) >= 2 || Math.abs(ate - (w.guardaAte ?? ate)) >= 2;
         if (!(semAntes || invalido || safraMudou || difere)) continue;
         if (de === w.guardaDe && ate === w.guardaAte) continue;
         prop.set(w.id, { guardaDe: de, guardaAte: ate, janelaSafra: w.safra ?? null });
-        notas.set(w.id, semAntes ? (w.safra ? "A janela estava vazia." : "Sem safra e sem janela: estimado a partir de hoje.")
+        const antes = janela(w)?.[1] || "Sem janela", depois = sit(de, ate);
+        notas.set(w.id, [semAntes ? (w.safra ? "A janela estava vazia." : "Sem safra e sem janela: estimado a partir de hoje.")
           : safraMudou ? "A safra foi alterada depois de a janela ser definida."
-          : invalido ? "A janela anterior não combinava com a safra." : "");
+          : invalido ? "A janela anterior não combinava com a safra." : "", antes !== depois ? `Situação: ${antes} → ${depois}.` : ""].filter(Boolean).join(" "));
       }
       if (i + lote < alvo.length) await esperar(2500);
     }
@@ -638,7 +642,7 @@ async function recalcularJanelas() {
     mostrarRevisao(prop, ws, null, { sem: true, titulo: "Janelas de guarda", notas,
       aviso: "Desmarque o que não quiser mudar. Nada é alterado até você aplicar. Só aparecem vinhos com janela vazia, incoerente com a safra, alterada depois da safra, ou que mudaria 2 anos ou mais.",
       vazio: "Nada para ajustar: as janelas parecem coerentes com as safras.",
-      extra: mantidos ? `${mantidos} vinho(s) sem safra e com janela já definida foram mantidos como estão, sem recalcular.` : "" });
+      extra: [mantidos ? `${mantidos} vinho(s) sem safra e com janela já definida foram mantidos como estão.` : "", passados ? `${passados} vinho(s) que já passaram do ponto foram mantidos como estão.` : ""].filter(Boolean).join(" ") });
   } catch (e) { S.janOcupado = false; statusJ("Falhou: " + e.message); render(); }
 }
 

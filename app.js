@@ -140,15 +140,20 @@ async function estimarJanela(f, msg) {
   } catch (e) { msg.textContent = "Falhou: " + e.message; }
 }
 
-const urg = w => { const j = janela(w); if (!j) return 900; if (j[0] === "cedo") return 1000 + ((w.guardaDe || ANO) - ANO); return (w.guardaAte ?? 99) - ANO; };
+const tier = w => { const j = janela(w); return !j ? 3 : j[0] === "passou" ? 0 : j[0] === "pronto" ? 1 : 2; };
+const ordemVenc = (a, b) => tier(a) - tier(b) || (a.guardaAte ?? 9999) - (b.guardaAte ?? 9999) || (a.guardaDe ?? 9999) - (b.guardaDe ?? 9999) || (a.nome || "").localeCompare(b.nome || "");
 function adegaTxt(ordenar = false) {
   const ws = S.wines.filter(w => w.qtd > 0);
-  if (ordenar) ws.sort((a, b) => urg(a) - urg(b));
-  return ws.map(w => {
-    const j = janela(w), u = urg(w), notas = Object.values(w.notas || {}).filter(n => n.nota != null).map(n => n.nota);
-    const resta = j && j[0] !== "cedo" && w.guardaAte ? (u < 0 ? `janela terminou há ${-u} ano(s)` : u === 0 ? "último ano da janela" : `restam ${u} ano(s) de janela`) : "";
-    return "- " + [w.nome, w.produtor, w.safra ? "safra " + w.safra : "sem safra", w.tipo, [w.pais, w.regiao].filter(Boolean).join("/"), w.uva,
-      w.qtd + " garrafa(s)", (w.guardaDe || w.guardaAte) ? `beber entre ${w.guardaDe || "?"} e ${w.guardaAte || "?"}` : "", j ? j[1] : "", resta, notas.length ? "nota " + notas.join("/") : ""].filter(Boolean).join(" | ");
+  if (ordenar) ws.sort(ordemVenc);
+  return ws.map((w, i) => {
+    const j = janela(w), notas = Object.values(w.notas || {}).filter(n => n.nota != null).map(n => n.nota);
+    const dif = w.guardaAte ? w.guardaAte - ANO : null;
+    const venc = !j ? "sem janela definida"
+      : j[0] === "passou" ? `PASSOU DO PONTO há ${-dif} ano(s)`
+      : j[0] === "pronto" ? (dif === null ? "PRONTO" : dif === 0 ? "PRONTO, último ano da janela" : `PRONTO, restam ${dif} ano(s) de janela`)
+      : `AINDA CEDO, janela começa em ${w.guardaDe}`;
+    return "- " + [ordenar ? `[#${i + 1}]` : "", w.nome, w.produtor, w.safra ? "safra " + w.safra : "sem safra", w.tipo, [w.pais, w.regiao].filter(Boolean).join("/"), w.uva,
+      w.qtd + " garrafa(s)", (w.guardaDe || w.guardaAte) ? `beber entre ${w.guardaDe || "?"} e ${w.guardaAte || "?"}` : "", venc, notas.length ? "nota " + notas.join("/") : ""].filter(Boolean).join(" | ");
   }).join("\n");
 }
 
@@ -279,6 +284,8 @@ function abrirForm(w) {
     const nota = v.nota === "" && !v.comentario.trim() ? null
       : { nome: (S.user.displayName || "").split(" ")[0] || "Eu", nota: num("nota"), comentario: v.comentario.trim() };
     data.produtor = canonProd(data.produtor); data.pais = canonPais(data.pais);
+    const mudouJanela = data.guardaDe !== (w.guardaDe ?? null) || data.guardaAte !== (w.guardaAte ?? null);
+    if (!w.id || mudouJanela) data.janelaSafra = data.safra ?? null;
     const gravar = async () => {
       try {
         if (w.id) { const up = { ...data }; if (nota) up["notas." + uid] = nota; await updateDoc(doc(db, "wines", w.id), up); }
@@ -304,9 +311,17 @@ function abrirForm(w) {
 }
 
 /* ================= O que abrir ================= */
-const sysAbrir = () => `Você é o sommelier pessoal de um casal, em ${ANO}. Ajude a escolher qual vinho abrir, usando APENAS os vinhos da adega listada abaixo (cite o nome exato). Considere: o prato ou ocasião, o gosto de quem vai beber, a safra e a janela de guarda de cada vinho. A lista está ordenada por urgência: os primeiros são os mais próximos do fim da janela de guarda (ou que já passaram dela) e devem ser PRIORIZADOS. Entenda a ocasião e o gosto de quem vai beber, mas, entre os vinhos que combinam razoavelmente, escolha primeiro os mais urgentes; se o mais urgente combinar mal, diga isso e explique por que escolheu outro. Cite o tempo restante de janela quando for relevante. Não sugira vinho marcado como "Ainda cedo" a menos que não haja alternativa, e avise.
-Se o pedido for vago (por exemplo, sem prato ou ocasião), faça no máximo 2 perguntas curtas antes de sugerir. Quando sugerir, dê até 3 opções, cada uma com uma razão curta (harmonização, momento de beber). Seja sincero: se nada da adega combina bem, diga isso e diga o que seria ideal. Responda em português do Brasil, de forma curta.
-ADEGA (do mais urgente ao menos urgente):\n${adegaTxt(true) || "(vazia)"}`;
+const sysAbrir = () => `Você é o sommelier pessoal de um casal, em ${ANO}. Ajude a escolher qual vinho abrir, usando APENAS os vinhos da adega listada abaixo (cite o nome exato).
+
+COMO DECIDIR (nesta ordem, sem pular etapas):
+1. O pedido manda. O vinho precisa atender ao que a pessoa pediu: prato, ocasião, convidado, estilo ou nível. Se ela pedir um "super vinho", só entram vinhos de nível alto; se pedir um prato, só os que harmonizam de fato. Elimine os que não atendem.
+2. O vencimento desempata. Entre os que atendem, escolha pela ordem de prioridade da lista, em que [#1] é o mais prioritário: primeiro os que PASSARAM DO PONTO (o mais atrasado primeiro), depois os PRONTOS, do mais perto do fim da janela para o mais longe, e por último os AINDA CEDO (os de janela mais curta antes; os que aguentam mais tempo ficam por último).
+3. Dê até 3 opções, nessa ordem de prioridade: a primeira é o vinho de menor número [#] que atende ao pedido. Se existir um vinho de prioridade pior que combine claramente melhor, você pode acrescentá-lo no final como "Opção extra", dizendo por quê, sem tirar o lugar das opções que seguem a prioridade.
+4. Se o pedido for genérico (por exemplo "quais os mais urgentes" ou "o que abrir logo", sem prato), apresente simplesmente os de menor número da lista, começando pelos que passaram do ponto.
+5. Vinho que passou do ponto não deve ser descartado: recomende abrir logo e avise que pode estar em declínio (conferir cor e aroma ao abrir). Se um vinho que passou do ponto não atende ao pedido, diga em uma frase por que foi pulado.
+6. Vinho AINDA CEDO só entra se nenhum outro atender, e avise.
+Se o pedido for vago demais para decidir (sem prato, ocasião ou estilo), faça no máximo 2 perguntas curtas antes, a menos que a pessoa peça apenas os mais urgentes. Em cada opção, diga em uma linha por que combina e a situação da janela (ex.: "passou do ponto há 1 ano", "restam 2 anos"). Seja sincero: se nada combina, diga isso e o que seria ideal. Responda em português do Brasil, de forma curta.
+ADEGA (do mais prioritário ao menos prioritário):\n${adegaTxt(true) || "(vazia)"}`;
 
 function viewAbrir() {
   const msgs = S.chat.map(x => `<div class="msg ${x.r}">${fmt(x.t)}</div>`).join("");
@@ -472,18 +487,22 @@ function painel() {
     <section><h3>Momento de beber</h3><div class="janela"><div><b>${jan.pronto}</b>prontas</div><div><b>${jan.cedo}</b>ainda cedo</div><div><b>${jan.passou}</b>passaram do ponto</div></div></section>
     ${logo.length ? `<section><h3>Beber primeiro</h3>${logo.map(w => `<p>${esc(w.nome)} ${w.safra || ""}, até ${w.guardaAte}</p>`).join("")}</section>` : ""}
     ${barras("Por país", por(w => w.pais))}${barras("Por uva", por(w => w.uva))}${barras("Por vinícola", por(w => w.produtor))}
-    ${barras("Por década de safra", por(w => w.safra ? Math.floor(w.safra / 10) * 10 + "s" : "Sem safra"))}`;
+    ${barras("Por década de safra", por(w => w.safra ? Math.floor(w.safra / 10) * 10 + "s" : "Sem safra"))}
+    <section><h3>Vinhos${ativo ? " neste filtro" : ""} (${W.length})</h3><div class="rolagem"><table class="tabela"><thead><tr><th>Vinho</th><th>Vinícola</th><th>Qtd</th></tr></thead><tbody>
+    ${[...W].sort((a, b) => (a.nome || "").localeCompare(b.nome || "")).map(w => `<tr data-ficha="${w.id}"><td>${esc(w.nome)}${w.safra ? ` <span class="peq">${w.safra}</span>` : ""}</td><td>${esc(w.produtor || "")}</td><td class="n">${w.qtd}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td colspan="2">Total</td><td class="n">${tot}</td></tr></tfoot></table></div></section>`;
 }
 function bindPainel() {
   document.querySelectorAll("[data-f]").forEach(x => x.onchange = () => { S.f[x.dataset.f] = x.value; render(); });
   if ($("#limpaF")) $("#limpaF").onclick = () => { S.f = { tipo: "", pais: "", jan: "" }; render(); };
   document.querySelectorAll("[data-z]").forEach(b => b.onclick = () => { S.zoom = b.dataset.z; render(); });
+  document.querySelectorAll("[data-ficha]").forEach(r => r.onclick = () => { const w = S.wines.find(x => x.id === r.dataset.ficha); if (w) abrirFicha(w); });
   desenharMapa();
 }
 
 /* ================= Revisão da adega ================= */
 const CAMPOS = ["nome", "produtor", "pais", "regiao", "uva", "tipo"];
-const ROT = { nome: "Nome", produtor: "Vinícola", pais: "País", regiao: "Região", uva: "Uvas", tipo: "Tipo", safra: "Safra" };
+const ROT = { nome: "Nome", produtor: "Vinícola", pais: "País", regiao: "Região", uva: "Uvas", tipo: "Tipo", safra: "Safra", guardaDe: "Beber a partir de", guardaAte: "Beber até" };
 const vazio = (w, k) => !String(w[k] ?? "").trim();
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 const status = t => { S.revMsg = t; const b = $("#revMsg"); if (b) b.textContent = t; };
@@ -557,15 +576,16 @@ VINHOS: ${JSON.stringify(L)}`, web);
   } catch (e) { S.revOcupado = false; status("Falhou: " + e.message); render(); }
 }
 
-function mostrarRevisao(prop, ws, atual) {
+function mostrarRevisao(prop, ws, atual, o = {}) {
   const d = $("#dlg");
-  const faltam = ws.filter(w => CAMPOS.some(k => vazio(atual(w), k)));
+  const faltam = o.sem ? [] : ws.filter(w => CAMPOS.some(k => vazio(atual(w), k)));
   const itens = [...prop].map(([id, ch]) => {
     const w = ws.find(x => x.id === id);
-    return `<label class="rev"><input type="checkbox" data-id="${id}" checked><div><b>${esc(w.nome)}</b>${Object.entries(ch).map(([k, v]) => `<p class="peq">${ROT[k]}: ${esc(vazio(w, k) ? "(vazio)" : w[k])} → <b>${esc(v)}</b></p>`).join("")}</div></label>`;
+    return `<label class="rev"><input type="checkbox" data-id="${id}" checked><div><b>${esc(w.nome)}</b>${w.safra ? ` <span class="peq">${w.safra}</span>` : ""}${Object.entries(ch).filter(([k]) => k !== "janelaSafra").map(([k, v]) => `<p class="peq">${ROT[k]}: ${esc(vazio(w, k) ? "(vazio)" : w[k])} → <b>${esc(v)}</b></p>`).join("")}${o.notas?.get(id) ? `<p class="peq">${esc(o.notas.get(id))}</p>` : ""}</div></label>`;
   }).join("");
-  d.innerHTML = `<h2>Revisão da adega</h2>
-    <p class="peq">${prop.size ? "Desmarque o que não quiser mudar. Nada é alterado até você aplicar. Quantidade, notas e janela de guarda não são tocadas." : "Nada para ajustar: os dados já estão completos e padronizados."}</p>
+  d.innerHTML = `<h2>${esc(o.titulo || "Revisão da adega")}</h2>
+    <p class="peq">${prop.size ? (o.aviso || "Desmarque o que não quiser mudar. Nada é alterado até você aplicar. Quantidade, notas e janela de guarda não são tocadas.") : (o.vazio || "Nada para ajustar: os dados já estão completos e padronizados.")}</p>
+    ${o.extra ? `<p class="peq">${esc(o.extra)}</p>` : ""}
     ${itens}
     ${faltam.length ? `<p class="peq" style="margin-top:12px">Ainda com dados faltando depois da revisão: ${esc(faltam.map(w => w.nome).join("; "))}. Preencha à mão.</p>` : ""}
     ${prop.size ? `<button class="btn" type="button" id="aplicar">Aplicar selecionados</button>` : ""}
@@ -581,6 +601,47 @@ function mostrarRevisao(prop, ws, atual) {
   if (!d.open) d.showModal();
 }
 
+/* ---------- Recalcular janelas de guarda ---------- */
+const statusJ = t => { S.janMsg = t; const b = $("#janMsg"); if (b) b.textContent = t; };
+async function recalcularJanelas() {
+  const ws = S.wines;
+  if (!ws.length) { statusJ("A adega está vazia."); return; }
+  if (!lerCfg("geminiKey")) { statusJ("Cole sua chave do Gemini primeiro."); return; }
+  S.janOcupado = true; render();
+  const temJ = w => w.guardaDe || w.guardaAte;
+  const alvo = ws.filter(w => w.safra || !temJ(w));
+  const mantidos = ws.length - alvo.length, prop = new Map(), notas = new Map();
+  try {
+    const lote = 15, n = Math.ceil(alvo.length / lote);
+    for (let i = 0; i < alvo.length; i += lote) {
+      statusJ(`Calculando as janelas (lote ${i / lote + 1} de ${n})...`);
+      const L = alvo.slice(i, i + lote).map(w => ({ id: w.id, nome: w.nome, produtor: w.produtor || "", pais: w.pais || "", regiao: w.regiao || "", uva: w.uva || "", tipo: w.tipo || "", safra: w.safra ?? null }));
+      const r = await pesquisar(`Estime a janela ideal de consumo de cada vinho (ano atual: ${ANO}). Para cada um devolva guardaDe e guardaAte. ${REGRAS_JANELA}\nResponda SOMENTE um JSON: array de {"id","guardaDe","guardaAte"}.\nVINHOS: ${JSON.stringify(L)}`, false);
+      for (const x of (Array.isArray(r) ? r : [])) {
+        const w = ws.find(y => y.id === x.id); if (!w) continue;
+        const de = Math.round(Number(x.guardaDe)), ate = Math.round(Number(x.guardaAte));
+        if (!(de > 1800 && ate >= de && ate < ANO + 150) || (w.safra && de < w.safra)) continue;
+        const semAntes = !temJ(w);
+        const invalido = !semAntes && ((w.safra && w.guardaDe && w.guardaDe < w.safra) || (w.guardaDe && w.guardaAte && w.guardaAte < w.guardaDe));
+        const safraMudou = w.janelaSafra !== undefined && (w.janelaSafra ?? null) !== (w.safra ?? null);
+        const difere = Math.abs(de - (w.guardaDe ?? de)) >= 2 || Math.abs(ate - (w.guardaAte ?? ate)) >= 2;
+        if (!(semAntes || invalido || safraMudou || difere)) continue;
+        if (de === w.guardaDe && ate === w.guardaAte) continue;
+        prop.set(w.id, { guardaDe: de, guardaAte: ate, janelaSafra: w.safra ?? null });
+        notas.set(w.id, semAntes ? (w.safra ? "A janela estava vazia." : "Sem safra e sem janela: estimado a partir de hoje.")
+          : safraMudou ? "A safra foi alterada depois de a janela ser definida."
+          : invalido ? "A janela anterior não combinava com a safra." : "");
+      }
+      if (i + lote < alvo.length) await esperar(2500);
+    }
+    statusJ(""); S.janOcupado = false; render();
+    mostrarRevisao(prop, ws, null, { sem: true, titulo: "Janelas de guarda", notas,
+      aviso: "Desmarque o que não quiser mudar. Nada é alterado até você aplicar. Só aparecem vinhos com janela vazia, incoerente com a safra, alterada depois da safra, ou que mudaria 2 anos ou mais.",
+      vazio: "Nada para ajustar: as janelas parecem coerentes com as safras.",
+      extra: mantidos ? `${mantidos} vinho(s) sem safra e com janela já definida foram mantidos como estão, sem recalcular.` : "" });
+  } catch (e) { S.janOcupado = false; statusJ("Falhou: " + e.message); render(); }
+}
+
 /* ================= Ajustes ================= */
 function ajustes() {
   return `<h2>Ajustes</h2>
@@ -593,6 +654,10 @@ function ajustes() {
     <p class="peq">A IA procura vinhos com dados faltando, vinícolas escritas de jeitos diferentes e nomes muito longos, pesquisa e propõe correções. Você confere antes de aplicar.</p>
     <button class="btn sec" id="revisar" ${S.revOcupado ? "disabled" : ""}>Revisar adega com IA</button>
     <p class="peq" id="revMsg">${esc(S.revMsg || "")}</p><hr>
+    <h3>Janela de guarda</h3>
+    <p class="peq">Recalcula "beber a partir de" e "beber até" dos vinhos com safra (útil depois de corrigir uma safra). Vinhos sem safra que já têm janela não são mexidos. Você confere antes de aplicar.</p>
+    <button class="btn sec" id="recalc" ${S.janOcupado ? "disabled" : ""}>Recalcular janelas de guarda</button>
+    <p class="peq" id="janMsg">${esc(S.janMsg || "")}</p><hr>
     <button class="btn sec" id="exp">Exportar backup (JSON)</button>
     <button class="btn sec" id="sair">Sair da conta</button>
     <p class="peq" style="margin-top:14px">Conectado como ${esc(S.user.email)}</p>`;
@@ -616,6 +681,7 @@ function bindAjustes() {
     } catch (e) { box.textContent = "Falhou: " + e.message; }
   };
   $("#revisar").onclick = revisarAdega;
+  $("#recalc").onclick = recalcularJanelas;
   $("#sair").onclick = () => signOut(auth);
   $("#exp").onclick = () => {
     const a = document.createElement("a");

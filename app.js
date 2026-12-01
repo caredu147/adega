@@ -614,15 +614,20 @@ async function recalcularJanelas() {
   let passados = 0;
   const sit = (de, ate) => ANO < de ? "Ainda cedo" : ANO > ate ? "Passou do ponto" : "Pronto para beber";
   try {
-    const lote = 15, n = Math.ceil(alvo.length / lote);
+    const lote = 10, n = Math.ceil(alvo.length / lote);
     for (let i = 0; i < alvo.length; i += lote) {
       statusJ(`Calculando as janelas (lote ${i / lote + 1} de ${n})...`);
       const L = alvo.slice(i, i + lote).map(w => ({ id: w.id, nome: w.nome, produtor: w.produtor || "", pais: w.pais || "", regiao: w.regiao || "", uva: w.uva || "", tipo: w.tipo || "", safra: w.safra ?? null }));
-      const r = await pesquisar(`Estime a janela ideal de consumo de cada vinho (ano atual: ${ANO}). Para cada um devolva guardaDe e guardaAte. ${REGRAS_JANELA}\nResponda SOMENTE um JSON: array de {"id","guardaDe","guardaAte"}.\nVINHOS: ${JSON.stringify(L)}`, false);
+      const r = await pesquisar(`Estime a janela de consumo de cada vinho de uma adega. Pense só no vinho (tipo, uva, região, nível e estilo); NÃO leve em conta a data de hoje nem se a janela já passou. Vinhos com safra podem já estar fora da janela, e isso é normal.
+Para vinhos COM safra, devolva {"id","idadeDe","idadeAte"}: idadeDe = quantos anos depois da safra ele começa a estar bom de beber (0 se já está bom no próprio ano da safra); idadeAte = quantos anos depois da safra ele ainda está bom. Referências: vinhos simples e frescos (tintos, brancos e rosés de entrada): idadeDe 0 ou 1 e idadeAte 2 a 5 (brancos leves e rosés, 1 a 3); tintos de médio porte (reserva, crianza): idadeDe 2 a 3 e idadeAte 6 a 10; grandes vinhos de guarda (Barolo, Brunello, Bordeaux, Rioja Gran Reserva e semelhantes): idadeDe 6 a 10 e idadeAte 20 a 35; espumantes com safra: idadeDe 0 a 1 e idadeAte 3 a 6; vinhos de sobremesa e fortificados: prazos longos.
+Para vinhos SEM safra (safra null), devolva {"id","vidaUtil"}: por quantos anos, contados a partir de uma garrafa comprada agora, ele ainda estará bom (espumante sem safra: 2 a 4; Champagne sem safra: até 5; vinhos simples: 1 a 3).
+Responda SOMENTE um JSON: array com um objeto por vinho.\nVINHOS: ${JSON.stringify(L)}`, false);
       for (const x of (Array.isArray(r) ? r : [])) {
         const w = ws.find(y => y.id === x.id); if (!w) continue;
-        const de = Math.round(Number(x.guardaDe)), ate = Math.round(Number(x.guardaAte));
-        if (!(de > 1800 && ate >= de && ate < ANO + 150) || (w.safra && de < w.safra)) continue;
+        let de, ate;
+        if (w.safra) { const p = Math.round(Number(x.idadeDe)), q = Math.round(Number(x.idadeAte)); if (!(p >= 0 && q >= p && q <= 80)) continue; de = w.safra + p; ate = w.safra + q; }
+        else { const v = Math.round(Number(x.vidaUtil)); if (!(v >= 1 && v <= 15)) continue; de = ANO; ate = ANO + v; }
+        if (!(de > 1800 && ate >= de && ate < ANO + 150)) continue;
         const semAntes = !temJ(w);
         const invalido = !semAntes && ((w.safra && w.guardaDe && w.guardaDe < w.safra) || (w.guardaDe && w.guardaAte && w.guardaAte < w.guardaDe));
         const safraMudou = w.janelaSafra !== undefined && (w.janelaSafra ?? null) !== (w.safra ?? null);
